@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>后台管理 · AI 运动监测</title>
+  <link rel="stylesheet" href="/admin/static/admin.css?v=7">
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">AI 运动监测 · 后台</span>
+    <span class="user">当前用户：<b id="curUser">-</b></span>
+    <button id="logoutBtn" class="btn-ghost">退出登录</button>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="members">会员列表</button>
+    <button class="tab" data-tab="cloud">用户列表</button>
+    <button class="tab" data-tab="carousel">轮播设置</button>
+    <button class="tab" data-tab="video">视频设置</button>
+    <button class="tab" data-tab="monitor">性能监控</button>
+    <button class="tab" data-tab="stun">STUN 配置</button>
+    <button class="tab" data-tab="clients">客户端情况</button>
+  </nav>
+
+  <main class="container">
+    <section class="cards">
+      <div class="card"><h3>摄像头</h3><p id="camState">-</p></div>
+      <div class="card"><h3>Pipeline</h3><p id="pipeState">-</p></div>
+      <div class="card"><h3>人脸识别</h3><p id="faceState">-</p></div>
+      <div class="card"><h3>在线 WS 客户端</h3><p id="wsClients">-</p></div>
+    </section>
+
+    <!-- 会员列表（本地） -->
+    <section class="panel" id="panel-members">
+      <div class="panel-head">
+        <h2>会员列表（本地）</h2>
+        <button class="btn-sm" id="refreshMembers">刷新</button>
+      </div>
+      <div class="table-scroll">
+        <table class="tbl">
+          <thead>
+            <tr><th>ID</th><th>姓名</th><th>体重(kg)</th><th>身高(cm)</th><th>云端绑定</th><th>操作</th></tr>
+          </thead>
+          <tbody id="memberTableBody"></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <button class="btn-sm" id="memPrev">上一页</button>
+        <span id="memPageInfo">第 1 / 1 页</span>
+        <button class="btn-sm" id="memNext">下一页</button>
+      </div>
+    </section>
+
+    <!-- 用户列表（云端 gluard） -->
+    <section class="panel hidden" id="panel-cloud">
+      <div class="panel-head">
+        <h2>用户列表（云端 gluard）</h2>
+        <button class="btn-sm" id="refreshCloud">拉取云端</button>
+      </div>
+      <p class="hint" id="cloudHint"></p>
+      <div class="table-scroll">
+        <table class="tbl">
+          <thead>
+            <tr><th>userid</th><th>姓名</th><th>微信昵称</th><th>手机号</th><th>操作</th></tr>
+          </thead>
+          <tbody id="cloudTableBody"></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <button class="btn-sm" id="cloudPrev">上一页</button>
+        <span id="cloudPageInfo">第 1 / 1 页</span>
+        <button class="btn-sm" id="cloudNext">下一页</button>
+      </div>
+    </section>
+
+    <!-- 轮播设置（实时主页 info-col 下半部分） -->
+    <section class="panel hidden" id="panel-carousel">
+      <div class="panel-head">
+        <h2>轮播设置（实时主页 info-col）</h2>
+        <button class="btn-sm" id="refreshCarousel">刷新</button>
+      </div>
+      <p class="hint" id="carouselHint">读取中…</p>
+
+      <div style="display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;margin:.5rem 0">
+        <label style="display:flex;align-items:center;gap:.35rem">
+          <input type="checkbox" id="carouselEnabled"> 启用轮播
+        </label>
+        <span class="muted">关闭后，实时主页固定显示「在场人员」，不再切换。</span>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;margin:.5rem 0">
+        <label for="carouselInterval">轮播间隔（秒）</label>
+        <input type="number" id="carouselInterval" min="3" max="300" step="1" value="10"
+               style="width:110px;padding:.35rem .5rem;border:1px solid #cbd5e1;border-radius:.35rem">
+        <span class="muted">范围 3 ~ 300 秒；实时主页每 60 秒自动复查，保存后无需手动刷新。</span>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;margin:.5rem 0">
+        <label for="bloodUserId">血糖页云端用户 ID</label>
+        <input type="number" id="bloodUserId" min="1" step="1" value="3"
+               style="width:110px;padding:.35rem .5rem;border:1px solid #cbd5e1;border-radius:.35rem">
+        <span class="muted">「实时血糖」「今日饮食」「今日运动」三页共用该用户：分别从云端 gluard 的 /external/bloodGlucose、/external/diet、/external/exercise 拉取（对应 /external/users 的 userid）。</span>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;margin:.5rem 0">
+        <label for="listLimit">饮食/运动列表条数</label>
+        <input type="number" id="listLimit" min="1" max="50" step="1" value="10"
+               style="width:110px;padding:.35rem .5rem;border:1px solid #cbd5e1;border-radius:.35rem">
+        <span class="muted">「今日饮食」「今日运动」两页固定显示最近 N 条记录（可跨天，默认 10，范围 1 ~ 50）；数据不足时按实际条数，徽标同步显示「最近 N 次」。</span>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;margin:.5rem 0">
+        <label for="dataPollSec">数据拉取间隔（秒）</label>
+        <input type="number" id="dataPollSec" min="5" max="3600" step="1" value="60"
+               style="width:110px;padding:.35rem .5rem;border:1px solid #cbd5e1;border-radius:.35rem">
+        <span class="muted">「实时血糖」「今日饮食」「今日运动」三页共用的云端数据拉取间隔：页面首次会立即拉取一次，之后每隔 N 秒再拉一次（默认 60，范围 5 ~ 3600 秒）。这是轮询间隔，不是一次性延时；保存后实时主页 60 秒内自动生效。</span>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;margin:.75rem 0">
+        <button class="btn-sm btn-primary" id="saveCarousel">保存</button>
+        <span class="hint" id="carouselMsg"></span>
+      </div>
+
+      <div class="table-scroll">
+        <table class="tbl">
+          <thead><tr><th>#</th><th>类型</th><th>标题</th><th>状态</th></tr></thead>
+          <tbody id="carouselSlideBody"></tbody>
+        </table>
+      </div>
+      <p class="hint">点击「启用 / 停用」开关即可单独开关某一页，实时主页 60 秒内自动跟随（无需刷新大屏）。
+        全部停用时，实时主页固定显示在场人员页。幻灯片内容管理（增删改排序 / 上传图片）为二期功能。</p>
+    </section>
+
+    <!-- 视频设置（采集端低延迟开关，默认关闭 = 原逻辑） -->
+    <section class="panel hidden" id="panel-video">
+      <div class="panel-head">
+        <h2>视频设置（实时画面采集）</h2>
+        <button class="btn-sm" id="refreshCapture">刷新</button>
+      </div>
+      <p class="hint" id="captureHint">读取中…</p>
+
+      <div style="display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;margin:.5rem 0">
+        <label style="display:flex;align-items:center;gap:.35rem">
+          <input type="checkbox" id="captureLowLatency"> 启用低延迟采集（全速抽干队列，只留最新帧）
+        </label>
+      </div>
+      <p class="hint" style="line-height:1.7;margin:.25rem 0 .75rem">
+        <b>关闭（原逻辑）</b>：采集端按 FPS_TARGET 节流读取 RTSP，长期运行后解码队列可能累积十几秒延迟。<br>
+        <b>开启（默认）</b>：采集端不限速读取，旧帧由 deque(maxlen=2) 自动丢弃，只保留最新一帧，延迟不再累积。<br>
+        勾选/取消即保存、<b>约 1 秒生效，无需重启服务</b>；如发现异常，取消勾选即可立刻回到原来的行为。
+        推理、人脸识别、推流分辨率、轮播等原有功能均不受影响。
+      </p>
+      <p class="hint" id="captureMsg"></p>
+
+      <hr style="margin:.75rem 0;border:none;border-top:1px solid #e2e8f0">
+      <h3 style="margin:.25rem 0 .35rem">输出分辨率（推流画面尺寸）</h3>
+      <p class="hint" style="line-height:1.7;margin:.2rem 0 .5rem">
+        默认 <b>640×480</b>。降低分辨率可显著减小 MJPEG 推流体积、降低广告牌浏览器解码开销；
+        人脸识别使用的是摄像头<b>原生高清帧</b>，与此分辨率无关，清晰度不受影响。保存后约 1 秒生效，可随时切回。
+      </p>
+      <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin:.4rem 0">
+        <input type="number" id="frameWidth" min="160" max="1920" step="1" value="640"
+               style="width:88px;padding:.35rem .5rem;border:1px solid #cbd5e1;border-radius:.35rem"> ×
+        <input type="number" id="frameHeight" min="120" max="1080" step="1" value="480"
+               style="width:88px;padding:.35rem .5rem;border:1px solid #cbd5e1;border-radius:.35rem">
+        <span class="muted">宽 × 高（像素）</span>
+        <button class="btn-sm" data-fs-preset="640x480">640×480</button>
+        <button class="btn-sm" data-fs-preset="960x540">960×540</button>
+        <button class="btn-sm" data-fs-preset="1280x720">1280×720</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;margin:.4rem 0">
+        <button class="btn-sm btn-primary" id="saveFrameSize">保存分辨率</button>
+        <span class="hint" id="frameSizeMsg"></span>
+      </div>
+
+      <div class="table-scroll">
+        <table class="tbl">
+          <thead><tr><th>项目</th><th>当前值</th></tr></thead>
+          <tbody id="captureStateBody"><tr><td colspan="2" class="muted">读取中…</td></tr></tbody>
+        </table>
+      </div>
+      <p class="hint">「采集线程实际模式」是进程内实时状态，应与后台设置一致；若刚切换，请点「刷新」确认已跟随。</p>
+
+      <hr style="margin:.75rem 0;border:none;border-top:1px solid #e2e8f0">
+      <h3 style="margin:.25rem 0 .35rem">播放方案链（4 个开关 + 顺序）</h3>
+      <p class="hint" style="line-height:1.7;margin:.2rem 0 .5rem">
+        每一行是一个播放方案：<b>开关</b>决定是否参与，<b>顺序</b>决定先后。大屏从第一条启用的方案开始，
+        若它起播失败或本设备不支持，<b>自动尝试下一条启用的方案</b>，以此类推。<br>
+        <b>链之外没有任何隐式兜底</b>：④ MJPEG 也是一个普通开关项（<b>默认关闭</b>），链走完就停在「全部方案失败」，
+        不会自动跳出没开启的方案；四个开关全部关闭则不启动任何播放方案。<br>
+        <b>定时从链首重试</b>单独做成开关（<b>默认关闭</b>），打开后才按设定的秒数（默认 60s）周期重来；
+        关闭时链走完就停住，等待后台调整配置。<br>
+        <b>开发测试</b>：只打开要测的那一条、关掉其它即可隔离；<b>测协同</b>：把 ①② 都打开，观察 ① 失败自动降到 ②。<br>
+        保存后<b>大屏数秒内自动刷新</b>并从头按新链启动，无需重启服务、无需手动刷新设备。
+      </p>
+      <div id="streamChainBox" style="margin:.5rem 0"></div>
+      <div id="streamRetryBox" style="margin:.5rem 0"></div>
+      <div style="display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;margin:.5rem 0">
+        <button class="btn-sm btn-primary" id="saveStreamChain">保存链设置</button>
+        <span class="hint" id="streamChainMsg"></span>
+      </div>
+      <p class="hint" style="line-height:1.9;margin:.35rem 0">
+        快捷预设：
+        <button class="btn-sm" data-chain-preset="default">默认（①+②）</button>
+        <button class="btn-sm" data-chain-preset="all">全部开启（协同）</button>
+        <button class="btn-sm" data-chain-preset="flv">只测 ①</button>
+        <button class="btn-sm" data-chain-preset="hls">只测 ②</button>
+        <button class="btn-sm" data-chain-preset="webrtc">只测 ③</button>
+        <button class="btn-sm" data-chain-preset="mjpeg">只测 ④</button>
+        <button class="btn-sm" data-chain-preset="reverse">④→③→②→①</button>
+        <button class="btn-sm" data-chain-preset="none">全部关闭</button>
+      </p>
+      <p class="hint" id="streamChainState">读取中…</p>
+
+      <h3 style="margin:.75rem 0 .35rem">编码方式（服务端编码，硬解/软解）</h3>
+      <p class="hint" style="line-height:1.7;margin:.2rem 0 .5rem">
+        <b>NVENC（GPU 硬件编码）</b>：走 RTX 4060 Ti 的 NVENC，服务端编码几乎零 CPU 占用；浏览器侧仍走硬件解码，形成「GPU 编码 + GPU 解码」全硬链路。<br>
+        <b>libx264（CPU 软件编码）</b>：aiortc 原逻辑，作为 nvenc 不可用时的回退。切换即时生效，无需重启。
+      </p>
+      <div style="display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;margin:.4rem 0">
+        <label style="display:flex;align-items:center;gap:.35rem">
+          <input type="radio" name="streamEncoder" value="nvenc" checked> NVENC（GPU 硬件编码）
+        </label>
+        <label style="display:flex;align-items:center;gap:.35rem">
+          <input type="radio" name="streamEncoder" value="libx264"> libx264（CPU 软件编码）
+        </label>
+        <button class="btn-sm btn-primary" id="saveStreamEncoder">保存编码方式</button>
+        <span class="hint" id="streamEncoderMsg"></span>
+      </div>
+    </section>
+
+    <!-- 性能监控（定位服务器不定期卡死） -->
+    <section class="panel hidden" id="panel-monitor">
+      <div class="panel-head">
+        <h2>性能监控 · 卡顿侦探</h2>
+        <span class="muted" id="monitorAuto">自动刷新：开（每 2 秒）</span>
+        <button class="btn-sm" id="refreshMonitor">立即刷新</button>
+      </div>
+      <p class="hint" id="monitorHint">读取中…</p>
+
+      <!-- 采集解码后端：实时显示 + 一键切换 -->
+      <div class="backend-ctl">
+        <span>采集解码后端（实际生效）：<b id="mBackend">-</b></span>
+        <button class="btn-sm" id="backendToggle" style="display:none">切换 GPU/CPU</button>
+        <span class="muted" id="backendMsg">GPU=NVDEC 硬解（显卡，固定）；CPU 采集后端已移除，GPU 不可用时服务启动失败</span>
+      </div>
+
+      <div class="cards">
+        <div class="card">
+          <h3>CPU 占用</h3><p id="mCpu">-</p>
+          <canvas class="spark" id="sparkCpu" width="220" height="40"></canvas>
+        </div>
+        <div class="card">
+          <h3>内存占用</h3><p id="mMem">-</p>
+          <canvas class="spark" id="sparkMem" width="220" height="40"></canvas>
+        </div>
+        <div class="card">
+          <h3>GPU <span class="muted" id="mGpuName"></span></h3><p id="mGpu">-</p>
+          <canvas class="spark" id="sparkGpu" width="220" height="40"></canvas>
+        </div>
+        <div class="card">
+          <h3>系统负载 (1/5/15)</h3><p id="mLoad">-</p>
+        </div>
+        <div class="card">
+          <h3>磁盘 /</h3><p id="mDisk">-</p>
+        </div>
+        <div class="card">
+          <h3>摄像头</h3><p id="mCam">-</p>
+          <canvas class="spark" id="sparkCam" width="220" height="40"></canvas>
+        </div>
+      </div>
+
+      <h3 style="margin:.75rem 0 .35rem">本服务自身</h3>
+      <div class="table-scroll" style="height:auto">
+        <table class="tbl">
+          <thead><tr><th>项目</th><th>当前值</th></tr></thead>
+          <tbody id="monitorSelfBody"><tr><td colspan="2" class="muted">读取中…</td></tr></tbody>
+        </table>
+      </div>
+
+      <h3 style="margin:.75rem 0 .35rem">进程占用 Top（按 CPU%）</h3>
+      <div class="table-scroll" style="height:300px">
+        <table class="tbl">
+          <thead><tr><th>PID</th><th>名称</th><th>CPU%</th><th>内存(MB)</th><th>线程</th><th>状态</th></tr></thead>
+          <tbody id="monitorProcBody"><tr><td colspan="6" class="muted">读取中…</td></tr></tbody>
+        </table>
+      </div>
+
+      <h3 style="margin:.75rem 0 .35rem">卡顿事件（自动侦探 ~10 秒卡死）</h3>
+      <div class="table-scroll" style="height:260px">
+        <table class="tbl">
+          <thead><tr><th>时间</th><th>持续(s)</th><th>疑似进程</th><th>系统CPU前→后</th><th>摄像头</th><th>推断</th></tr></thead>
+          <tbody id="monitorFreezeBody"><tr><td colspan="6" class="muted">暂无卡顿记录（将持续自动累计）</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+    <!-- STUN 配置（WebRTC NAT 穿透，后台可动态增删，实时生效） -->
+    <section class="panel hidden" id="panel-stun">
+      <div class="panel-head">
+        <h2>WebRTC STUN 配置（NAT 穿透）</h2>
+        <div style="display:flex;gap:.5rem">
+          <button class="btn-sm" id="testAllStun" title="一次性并行测试所有 STUN 的响应时间">测试全部</button>
+          <button class="btn-sm" id="refreshStun">刷新</button>
+        </div>
+      </div>
+      <p class="hint" id="stunHint">读取中…</p>
+      <div style="display:flex;gap:.5rem;flex-wrap:wrap;margin:.5rem 0">
+        <input type="text" id="stunUrl" placeholder="stun:host:port 或 turn:host:port"
+               style="flex:1;min-width:240px;padding:.4rem .6rem;border:1px solid #cbd5e1;border-radius:.35rem">
+        <input type="text" id="stunNote" placeholder="备注（可选，如：腾讯 / 自建云服务器）"
+               style="width:200px;padding:.4rem .6rem;border:1px solid #cbd5e1;border-radius:.35rem">
+        <button class="btn-sm btn-primary" id="addStun">添加</button>
+        <button class="btn-sm" id="testStunInput" title="添加前先测试该地址连通性">测试</button>
+      </div>
+      <p class="hint">支持多个 STUN 服务器：浏览器并行探测，谁通用谁，互为兜底。修改<b>实时生效，无需重启服务</b>。
+        你自建 STUN 后（如 stun:云服务器IP:3478），在此直接添加即可，无需改代码。
+        可用「↑ ↓」调整优先级（排在前面的先被使用）；点「测试全部」可一次性测出每个 STUN 的响应时间（延迟），再据此用「启用/停用」开关只保留响应快的、关闭慢或不可达的。</p>
+      <div class="table-scroll">
+        <table class="tbl">
+          <thead><tr><th>优先级</th><th>STUN 地址</th><th>备注</th><th>连通性</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody id="stunTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 客户端情况：当前连接 / 历史连接卡片 + 已上传服务端的诊断日志 -->
+    <section class="panel hidden" id="panel-clients">
+      <div class="panel-head">
+        <h2>客户端情况 · 诊断日志 / 远程截图</h2>
+        <div style="display:flex;gap:.5rem">
+          <button class="btn-sm" id="refreshClients">刷新</button>
+          <button class="btn-sm" id="clearAllClientLogs">清空全部日志</button>
+        </div>
+      </div>
+      <p class="hint" id="clogOverview">读取中…</p>
+      <div class="clog-note">
+        日志由<b>每个客户端浏览器本地生成</b>（在设备上点开右上角「连接诊断」看到的就是这台设备自己的数据），
+        每 5 秒批量上报并存入服务器独立日志库。这里展示的是<b>已上传到服务器的那部分日志</b>，
+        与 WebSocket 实时数据通道、WebRTC 视频链路完全独立。点开设备右上角状态可看到客户端 ID，便于逐台定位。
+        <b>远程截图</b>：在客户端卡片点「截一张」，后台下发指令，客户端浏览器自行截屏并回传（真实画面，不含任何诊断叠加），
+        这里可直接查看大图、删除。截图只在<b>后台主动请求时</b>才拍，不会常驻占用设备资源。
+      </div>
+
+      <div class="clog-settings">
+        <h3>日志 / 截图设置</h3>
+        <div class="clog-form">
+          <label class="clog-switch"><input type="checkbox" id="clogEnabled"> 开启客户端日志采集与上报</label>
+          <label>客户端本地保留 <input type="number" id="clogClientMax" min="20" max="1000" step="10"> 条</label>
+          <label>服务端每客户端保留 <input type="number" id="clogServerMax" min="100" max="50000" step="100"> 条</label>
+          <label>服务端保留 <input type="number" id="clogRetention" min="1" max="90" step="1"> 天</label>
+        </div>
+        <div class="clog-form" style="margin-top:10px;border-top:1px solid #2a3450;padding-top:10px">
+          <label class="clog-switch"><input type="checkbox" id="clogShotEnabled"> 允许远程截图（默认开启）</label>
+          <label>每客户端保留 <input type="number" id="clogShotMax" min="6" max="500" step="6"> 张</label>
+          <label>单张上限 <input type="number" id="clogShotMaxKb" min="100" max="2048" step="100"> KB</label>
+          <button class="btn-sm btn-primary" id="saveClogCfg">保存设置</button>
+          <span class="hint" id="clogCfgMsg"></span>
+        </div>
+        <p class="hint">默认：日志开启 · 客户端 100 条 · 服务端 5000 条/客户端 · 保留 7 天；
+          截图开启 · 每客户端 60 张 · 单张 800KB。关闭日志不影响连接与视频功能，也不影响远程截图。
+          修改后客户端 30 秒内自动跟随，无需重启服务、无需手动刷新大屏。</p>
+      </div>
+
+      <h3 class="clog-group-title">当前连接 <span class="tag tag-ok" id="clogOnlineCount">0</span></h3>
+      <div class="clog-cards" id="clogOnlineCards"></div>
+      <h3 class="clog-group-title">历史连接 <span class="tag" id="clogHistoryCount">0</span></h3>
+      <div class="clog-cards" id="clogHistoryCards"></div>
+    </section>
+
+    <!-- 客户端日志查看弹窗 -->
+    <div class="modal-mask hidden" id="clogModal">
+      <div class="modal clog-modal">
+        <div class="modal-head">
+          <h3>客户端日志 · <span id="clogModalId">-</span></h3>
+          <button class="btn-ghost" id="clogModalClose">✕</button>
+        </div>
+        <div class="clog-modal-bar">
+          <span class="hint" id="clogModalMeta">读取中…</span>
+          <div style="display:flex;gap:.5rem">
+            <button class="btn-sm" id="clogModalRefresh">刷新</button>
+            <button class="btn-sm" id="clogModalMore">加载更早</button>
+            <button class="btn-sm" id="clogModalClear">清空该客户端日志</button>
+          </div>
+        </div>
+        <div class="clog-perf-box" id="clogPerfBox"></div>
+        <div class="modal-body clog-log-body"><ul class="clog-log" id="clogLogList"></ul></div>
+      </div>
+    </div>
+
+    <!-- 远程截图：查看 / 删除客户端浏览器回传的画面 -->
+    <div class="modal-mask hidden" id="shotModal">
+      <div class="modal shot-modal">
+        <div class="modal-head">
+          <h3>远程截图 · <span id="shotModalId">-</span></h3>
+          <button class="btn-ghost" id="shotModalClose">✕</button>
+        </div>
+        <div class="clog-modal-bar">
+          <span class="hint" id="shotCmdMeta">读取中…</span>
+          <div style="display:flex;gap:.5rem;flex-wrap:wrap">
+            <button class="btn-sm" id="shotRefresh">刷新</button>
+            <button class="btn-sm btn-primary" id="shotOne">截一张</button>
+            <button class="btn-sm" id="shotClear">清空该客户端截图</button>
+          </div>
+        </div>
+        <div class="shot-note" id="shotNote">截图即该客户端浏览器当时的真实画面（与站在设备旁看到的一致，无任何诊断叠加文字）；后台点击「截一张」后，客户端 5 秒内自动领取并回传。</div>
+        <div class="modal-body shot-body"><div class="shot-grid" id="shotGrid"></div></div>
+      </div>
+    </div>
+
+    <!-- 截图大图查看 -->
+    <div class="modal-mask hidden" id="shotLightbox">
+      <div class="shot-lightbox-inner">
+        <div class="shot-lightbox-bar">
+          <span id="shotLightboxMeta">—</span>
+          <div style="display:flex;gap:.5rem">
+            <button class="btn-sm" id="shotLightboxDelete">删除这张</button>
+            <button class="btn-ghost" id="shotLightboxClose">✕</button>
+          </div>
+        </div>
+        <img id="shotLightboxImg" alt="客户端截图">
+      </div>
+    </div>
+
+  </main>
+
+  <!-- 会员列表 → 选择云端用户 绑定弹窗 -->
+  <div class="modal-mask hidden" id="cloudPickModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>选择云端用户进行绑定</h3>
+        <button class="btn-ghost" id="cloudPickClose">✕</button>
+      </div>
+      <input type="text" id="cloudPickSearch" class="search" placeholder="搜索姓名/昵称/userid/手机号…">
+      <div class="modal-body">
+        <table class="tbl">
+          <thead><tr><th>userid</th><th>姓名</th><th>昵称</th><th>手机号</th><th>操作</th></tr></thead>
+          <tbody id="cloudPickBody"></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <button class="btn-sm" id="cloudPickPrev">上一页</button>
+        <span id="cloudPickPageInfo">第 1 / 1 页</span>
+        <button class="btn-sm" id="cloudPickNext">下一页</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 用户列表 → 选择本地会员 绑定弹窗 -->
+  <div class="modal-mask hidden" id="memberPickModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>选择本地会员进行绑定</h3>
+        <button class="btn-ghost" id="memberPickClose">✕</button>
+      </div>
+      <input type="text" id="memberPickSearch" class="search" placeholder="搜索姓名…">
+      <div class="modal-body">
+        <table class="tbl">
+          <thead><tr><th>ID</th><th>姓名</th><th>操作</th></tr></thead>
+          <tbody id="memberPickBody"></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <button class="btn-sm" id="memberPickPrev">上一页</button>
+        <span id="memberPickPageInfo">第 1 / 1 页</span>
+        <button class="btn-sm" id="memberPickNext">下一页</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/admin/static/admin.js?v=10"></script>
+  <script src="/admin/static/stream-chain.js?v=4"></script>
+</body>
+</html>

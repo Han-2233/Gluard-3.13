@@ -1,0 +1,678 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI 运动监测 v2 · 多人实时 (M4)</title>
+  <!-- 第三方库本地化：走 /static/vendor/ 才能由本站加 Cache-Control: no-transform，
+       避免云加速代理改写压缩版 JS；onerror 兜底回退原 CDN（本地文件异常时功能不失效）。 -->
+  <script src="/static/vendor/tailwind.3.4.17.min.js?v=[[BUILD]]" onerror="this.onerror=null;this.src='https://cdn.tailwindcss.com'"></script>
+  <style>
+    .track-0{--c:#ff9d00}.track-1{--c:#00ff80}.track-2{--c:#0080ff}.track-3{--c:#c800ff}
+    .track-4{--c:#00ffff}.track-5{--c:#505050}.track-6{--c:#50ff50}.track-7{--c:#ffc800}
+    .card{border-left:4px solid var(--c,#64748b)}
+    .modal{display:none}
+    .modal.open{display:flex}
+    /* 竖屏广告机：视频置顶成第一栏，所有信息（房间概览+人员卡片）排到下方；
+       横屏保持原来的左右两栏布局。
+       由 JS 按实际视口高宽切换 body.portrait（比 orientation 媒体查询更可靠），
+       body.portrait 后代选择器优先级高于 Tailwind 单类，能稳定覆盖 .grid。 */
+    body.portrait .main-grid{display:flex!important;flex-direction:column!important;gap:1rem}
+    body.portrait .video-col,body.portrait .info-col{width:100%!important}
+    body.portrait #cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:.75rem}
+    body.portrait #cards>*{margin-top:0!important}
+    /* info-col 轮播：只切换显示/隐藏，绝不重建 #cards，保证 WS 实时刷新不受影响 */
+    .slide{display:none}
+    .slide.active{display:block;animation:slideFade .35s ease}
+    @keyframes slideFade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+    .carousel-dots{display:flex;gap:.4rem;justify-content:center;margin-top:.75rem}
+    .carousel-dots i{width:8px;height:8px;border-radius:9999px;background:#475569;display:block}
+    .carousel-dots i.on{background:#38bdf8}
+    /* ---- 轮播区高度：自适应撑满到屏幕底部，并有最小高度兜底 ----
+       1) 竖屏（广告机）：整页按视口高度排布 → 视频置顶 → info-col 吃掉剩余高度，直接落到底部；
+       2) #slides 相对定位、各页用 inset:0 绝对铺满，所以「无论当前页内容多少」轮播区高度恒定，
+          切换幻灯片时页面不会忽高忽低地跳动；
+       3) 每页 overflow:auto：内容超出时在页内滚动，不会把整页撑长、也不会挤压视频；
+       4) min-height 为最小高度兜底（内容极少或容器未被撑开时也不会塌成一条）。 */
+    /* ---- 整页高度链（横竖屏都生效，不再只保护竖屏）----
+       body → .page → .main-grid → .info-col → #slides 逐级 flex:1 1 auto + min-height:0，
+       轮播区恰好吃掉「视口 - 头部 - 视频区」的剩余高度，底部圆点永远落在视口内。
+       原来这套链只写在 body.portrait 下，横屏小窗（含广告牌横屏安装）没有任何保护，
+       视频图片按栏宽等比缩放直接撑高页面，圆点被拉出屏幕。
+       另外：min-height 用 100%（= clientHeight，真实可视区）而不是 100vh——
+       部分广告牌/手机浏览器的 100vh 包含地址栏/工具条，会比实际可视区高，
+       导致整页被 min-height 撑长、底部内容（圆点）跑到屏幕外。 */
+    html{height:100%}
+    body{display:flex;flex-direction:column;min-height:100%}
+    body.min-h-screen{min-height:100%}
+    /* width:100% 是关键：body 成为 flex 容器后，.page 上的 Tailwind mx-auto
+       （margin:auto）会按 flex 规则吸收所有剩余空间，把 .page 从「100% 宽」
+       缩成「内容 fit-content 宽」——横屏下 main-grid 会塌到 574px、info 栏
+       只剩 181px，列表文字被挤成几十像素宽、每条记录换行到 120~850px 高。
+       显式 width:100% 占满横向空间后 margin auto 再无空间可吸收，
+       max-w-7xl 上限与居中效果都不变。 */
+    body .page{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;width:100%}
+    body .main-grid{flex:1 1 auto;min-height:0}
+    body.portrait{min-height:100%;min-height:100dvh}
+    body.portrait .page{flex:1 1 auto;min-height:0}
+    body.portrait .main-grid{flex:1 1 auto;min-height:0}
+    /* 视频区允许收缩（原 0 0 auto 不可收缩）：小窗/半高视口时让出空间给轮播区 */
+    body.portrait .video-col{flex:0 1 auto;min-height:0}
+    /* 竖屏安全网：仅当视频流过高（>56vh）才收敛，避免把轮播区挤出屏幕。
+       常见 16:9 流在 1080×1920 上约 31vh，不会被这条规则影响。 */
+    body.portrait .video-col img{max-height:56vh;object-fit:contain}
+    /* 横屏（桌面窗口/广告牌横屏安装）同样要给图片高度上限：否则图片按栏宽等比缩放，
+       高度随窗口宽度膨胀，把轮播区和圆点挤出屏幕。12rem 覆盖头部+概览条+圆点。 */
+    body:not(.portrait) .video-col img{max-height:calc(100vh - 12rem);object-fit:contain}
+    body:not(.portrait) .info-col{min-height:0}
+    .info-col{display:flex;flex-direction:column;min-height:320px}
+    /* 竖屏下 info-col 必须吃掉 main-grid 的剩余高度，轮播区(#slides)才能撑满屏幕底部；
+       否则 info-col 只取 min-height(320px)，#slides 仅有 min-height(260px)，血糖图表卡片
+       会塌成约 1/3 且下方大片空白（这正是"下面空间这么大却没有自适配高度"的根源）。 */
+    body.portrait .info-col{flex:1 1 auto;min-height:0}
+    /* 竖屏下 #slides 的硬底下调：260px 兜底在小窗/半高视口（如 F12 调试、广告牌
+       浏览器带工具条）会把轮播区连同圆点一起顶出屏幕。120px 仍防止塌成一条，
+       真放不下时由 fitPageHeight() 兜底清零。 */
+    body.portrait #slides{min-height:120px}
+    #slides{position:relative;flex:1 1 auto;min-height:260px}
+    #slides .slide{position:absolute;inset:0;overflow:auto}
+    /* 后台单独停用某一页 → 该页不参与轮播（.slide-off 由 JS 按配置添加） */
+    #slides .slide.slide-off{display:none !important}
+    .carousel-dots{flex:0 0 auto}
+    /* ---- 血糖轮播页（数据来自云端 gluard /external/bloodGlucose）----
+       版式参照 gluard 用户端「监测」页：大号血糖值 → 24h 曲线（前日对比）→ 全天统计四卡。
+       配色沿用样例语义：青绿=正常/达标，橙=超出范围/最高，灰=前日曲线。 */
+    /* 血糖页容器：取自然高度（不再 height:100% 撑满轮播页）。
+       图表 16:9 定高后整页内容高度固定，放不下的视口由 slide 内部滚动条解决。 */
+    .glucose-box{display:flex;flex-direction:column;height:auto;gap:.85rem;padding:.25rem 0}
+    /* 顶部：只保留血糖数值与状态，不显示用户名 / 日期等附加信息 */
+    .glucose-head{display:flex;flex-direction:column;gap:.45rem}
+    .glucose-toprow{display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap;min-height:1.1rem}
+    .glucose-user{display:inline-flex;align-items:baseline;gap:.35rem;min-width:0}
+    .glucose-user b{font-size:.68rem;font-weight:600;color:#64748b;letter-spacing:.04em}
+    .glucose-user-name{font-size:1rem;font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .glucose-sync{display:inline-flex;align-items:center;gap:.32rem;font-size:.72rem;color:#64748b;font-variant-numeric:tabular-nums;white-space:nowrap}
+    .glucose-sync .dot{width:7px;height:7px;border-radius:50%;background:#22c55e;flex:none;animation:pulse_dot 1.8s infinite}
+    .glucose-sync.is-err .dot{background:#f59e0b;animation:none}
+    .glucose-sync.is-refresh .dot{background:#2dd4bf}
+    @keyframes pulse_dot{0%{box-shadow:0 0 0 0 rgba(34,197,94,.5)}70%{box-shadow:0 0 0 6px rgba(34,197,94,0)}100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}}
+    .glucose-valuerow{display:flex;align-items:flex-end;gap:.7rem;flex-wrap:wrap}
+    /* 数值字号：随视口高度自适应，上限压到 2.9rem（原来 4.6rem 在大屏上过大、挤压图表） */
+    .glucose-value{font-size:clamp(1.9rem,4.2vh,2.9rem);font-weight:800;line-height:1;letter-spacing:-.02em;color:#2dd4bf}
+    .glucose-value.is-low{color:#60a5fa}
+    .glucose-value.is-high{color:#fb923c}
+    .glucose-value.is-none{color:#94a3b8}
+    .glucose-unit{font-size:.9rem;color:#94a3b8;margin-left:.3rem;font-weight:600}
+    .glucose-badge{font-size:.78rem;font-weight:700;padding:.22rem .6rem;border-radius:9999px}
+    .glucose-badge.normal{background:#0f766e;color:#5eead4}
+    .glucose-badge.low{background:#1e3a8a;color:#93c5fd}
+    .glucose-badge.high{background:#7c2d12;color:#fdba74}
+    .glucose-badge.none{background:#334155;color:#cbd5e1}
+    /* 图表卡片：不拉伸（flex:0 0 auto），高度=图例+图表+注释的自然高度。
+       图表 16:9 比例定高后，卡片若仍 flex:1 会把图表之外的富余空间吃进卡片、
+       底部统计与卡片之间出现无意义空隙。 */
+    .glucose-card{background:#111c2e;border:1px solid #24344d;border-radius:.9rem;padding:.7rem .8rem .5rem;display:flex;flex-direction:column;flex:0 0 auto}
+    .glucose-legend{display:flex;align-items:center;gap:.9rem;justify-content:center;font-size:.75rem;color:#94a3b8;margin-bottom:.2rem}
+    .glucose-legend span{display:inline-flex;align-items:center;gap:.3rem}
+    .glucose-legend i{width:14px;height:3px;border-radius:2px;display:inline-block}
+    /* 图表容器：高度由宽度按固定比例决定（16:9），不再撑满卡片剩余空间。
+       原则：宽度没变大，高度就不该变大；宽度变小时保底 min-height，画面不塌；
+       内容（图表+统计）总高超出轮播页时，由 slide 的 overflow:auto 出滚动条，
+       而不是把图表无限拉高。 */
+    .glucose-chart{flex:0 0 auto;width:100%;aspect-ratio:16/9;min-height:150px;display:block;position:relative;overflow:hidden}
+    /* 关键修复：SVG 不再用显式固定像素高度，而是始终填满 .glucose-chart 容器。
+       旧写法 svg{display:block} 时，图表按绘制瞬间测到的高度写死 height 属性；
+       之后容器被 flex 兄弟元素挤小（大屏布局），SVG 比容器高 → overflow:hidden 把
+       底部 X 轴标签与折线末段裁掉，表现为"折线偏下 / 坐标系错位"。
+       改为 width/height:100% 后，SVG 随容器自由伸缩，永远不会被钉死或裁切。 */
+    .glucose-chart svg{display:block;width:100%;height:100%}
+    .glucose-range-note{font-size:.72rem;color:#64748b;text-align:center;margin-top:.15rem}
+    /* 全天统计四卡 */
+    .glucose-stats-title{font-size:.82rem;font-weight:700;color:#cbd5e1;margin-top:.1rem}
+    .glucose-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:.6rem}
+    .glucose-stat{background:#111c2e;border:1px solid #24344d;border-radius:.65rem;padding:.5rem .4rem;text-align:center}
+    .glucose-stat .k{font-size:1.1rem;font-weight:700;line-height:1.2}
+    .glucose-stat .l{font-size:.72rem;color:#94a3b8;margin-top:.15rem}
+    .glucose-stat .s{font-size:.62rem;color:#64748b}
+    .glucose-stat.c-teal .k{color:#2dd4bf}
+    .glucose-stat.c-orange .k{color:#fb923c}
+    .glucose-stat.c-plain .k{color:#e2e8f0}
+    .glucose-empty{color:#64748b;font-size:.9rem}
+    /* ---- 饮食轮播页（数据来自云端 gluard /external/diet）----
+       与血糖页同一套视觉语言：监测对象 + 同步时间 → 今日总热量 → 统计卡 → 当日餐次列表。
+       数据来源两路合并：小程序手动记录 + 三诺设备同步，均取自云端 diet 接口。 */
+    .diet-box{display:flex;flex-direction:column;height:100%;gap:.85rem;padding:.25rem 0}
+    .diet-head{display:flex;flex-direction:column;gap:.45rem}
+    .diet-toprow{display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap;min-height:1.1rem}
+    .diet-user{display:inline-flex;align-items:baseline;gap:.35rem;min-width:0}
+    .diet-user b{font-size:.68rem;font-weight:600;color:#64748b;letter-spacing:.04em}
+    .diet-user-name{font-size:1rem;font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .diet-sync{display:inline-flex;align-items:center;gap:.32rem;font-size:.72rem;color:#64748b;font-variant-numeric:tabular-nums;white-space:nowrap}
+    .diet-sync .dot{width:7px;height:7px;border-radius:50%;background:#22c55e;flex:none;animation:pulse_dot 1.8s infinite}
+    .diet-sync.is-err .dot{background:#f59e0b;animation:none}
+    .diet-sync.is-refresh .dot{background:#2dd4bf}
+    .diet-valuerow{display:flex;align-items:flex-end;gap:.7rem;flex-wrap:wrap}
+    .diet-value{font-size:clamp(1.9rem,4.2vh,2.9rem);font-weight:800;line-height:1;letter-spacing:-.02em;color:#fb923c}
+    .diet-unit{font-size:.9rem;color:#94a3b8;margin-left:.3rem;font-weight:600}
+    .diet-badge{font-size:.78rem;font-weight:700;padding:.22rem .6rem;border-radius:9999px;background:#334155;color:#cbd5e1}
+    /* 统计三卡 */
+    .diet-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:.6rem}
+    .diet-stat{background:#111c2e;border:1px solid #24344d;border-radius:.65rem;padding:.5rem .4rem;text-align:center;min-width:0}
+    .diet-stat .k{font-size:1.1rem;font-weight:700;line-height:1.2}
+    .diet-stat .l{font-size:.72rem;color:#94a3b8;margin-top:.15rem}
+    .diet-stat .s{font-size:.62rem;color:#64748b}
+    .diet-stat.c-teal .k{color:#2dd4bf}
+    .diet-stat.c-orange .k{color:#fb923c}
+    .diet-stat.c-plain .k{color:#e2e8f0}
+    /* 餐次列表 */
+    .diet-card{background:#111c2e;border:1px solid #24344d;border-radius:.9rem;padding:.7rem .8rem;display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden}
+    .diet-card-title{font-size:.75rem;color:#64748b;margin-bottom:.4rem;flex:0 0 auto}
+    .diet-list{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:.5rem}
+    /* 记录固定靠顶部显示：第一行紧贴卡片标题，富余空间留在下方。
+       不做垂直居中——用户明确要求靠顶部；列表放不下时自身滚动。 */
+    /* 行高保持内容自然高度：不拉伸（大屏不会撑成巨行）、不压缩（文字不会被挤扁）。
+       列表固定只渲染「最近 5 条」：放不下的部分由 .diet-list 自身滚动查看，
+       不再按容器高度增删条数（条数是产品约定，必须固定）。 */
+    .diet-item{display:flex;align-items:stretch;gap:.6rem;background:#0d1626;border:1px solid #1f2c42;border-radius:.55rem;padding:.5rem .6rem;flex:0 0 auto}
+    .diet-thumb{width:54px;height:54px;flex:none;border-radius:.45rem;object-fit:cover;background:#1e293b;border:1px solid #24344d}
+    /* 无图记录的占位块：保持与有图记录左侧留白一致，避免整行内容左移、行间错位 */
+    .diet-thumb.is-ph{display:flex;align-items:center;justify-content:center;background:#16213a;border:1px dashed #24344d;font-size:.58rem;color:#475569;letter-spacing:.02em}
+    .diet-body{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:.15rem;justify-content:center}
+    .diet-row1{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap}
+    .diet-mealtype{font-size:.72rem;font-weight:700;padding:.1rem .45rem;border-radius:.35rem;background:#164e63;color:#67e8f9}
+    .diet-time{font-size:.72rem;color:#94a3b8;font-variant-numeric:tabular-nums}
+    .diet-foods{font-size:.92rem;color:#e2e8f0;line-height:1.35;word-break:break-all}
+    .diet-remark{font-size:.72rem;color:#64748b;line-height:1.3;word-break:break-all}
+    .diet-energy{flex:none;display:flex;flex-direction:column;align-items:flex-end;justify-content:center}
+    .diet-energy .e{font-size:1rem;font-weight:700;color:#fb923c;font-variant-numeric:tabular-nums}
+    .diet-energy .u{font-size:.62rem;color:#64748b}
+    .diet-empty{color:#64748b;font-size:.9rem;padding:1.2rem 0;text-align:center}
+    .diet-list::-webkit-scrollbar{width:6px}
+    .diet-list::-webkit-scrollbar-thumb{background:#24344d;border-radius:3px}
+    .diet-list::-webkit-scrollbar-track{background:transparent}
+
+    /* ---- 运动轮播页（数据来自云端 gluard /external/exercise）----
+       版式与饮食页保持一致：监测对象 + 同步时间 + 实时轮询，仅配色改为运动绿。 */
+    .exercise-box{display:flex;flex-direction:column;height:100%;gap:.85rem;padding:.25rem 0}
+    .exercise-head{display:flex;flex-direction:column;gap:.45rem}
+    .exercise-toprow{display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap;min-height:1.1rem}
+    .exercise-user{display:inline-flex;align-items:baseline;gap:.35rem;min-width:0}
+    .exercise-user b{font-size:.68rem;font-weight:600;color:#64748b;letter-spacing:.04em}
+    .exercise-user-name{font-size:1rem;font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .exercise-sync{display:inline-flex;align-items:center;gap:.32rem;font-size:.72rem;color:#64748b;font-variant-numeric:tabular-nums;white-space:nowrap}
+    .exercise-sync .dot{width:7px;height:7px;border-radius:50%;background:#22c55e;flex:none;animation:pulse_dot 1.8s infinite}
+    .exercise-sync.is-err .dot{background:#f59e0b;animation:none}
+    .exercise-sync.is-refresh .dot{background:#2dd4bf}
+    .exercise-valuerow{display:flex;align-items:flex-end;gap:.7rem;flex-wrap:wrap}
+    .exercise-value{font-size:clamp(1.9rem,4.2vh,2.9rem);font-weight:800;line-height:1;letter-spacing:-.02em;color:#34d399}
+    .exercise-unit{font-size:.9rem;color:#94a3b8;margin-left:.3rem;font-weight:600}
+    .exercise-badge{font-size:.78rem;font-weight:700;padding:.22rem .6rem;border-radius:9999px;background:#334155;color:#cbd5e1}
+
+    .exercise-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:.6rem}
+    .exercise-stat{background:#111c2e;border:1px solid #24344d;border-radius:.65rem;padding:.5rem .4rem;text-align:center;min-width:0}
+    .exercise-stat .k{font-size:1.1rem;font-weight:700;line-height:1.2}
+    .exercise-stat .l{font-size:.72rem;color:#94a3b8;margin-top:.15rem}
+    .exercise-stat .s{font-size:.62rem;color:#64748b}
+    .exercise-stat.c-plain .k{color:#e2e8f0}
+    .exercise-stat.c-cyan .k{color:#38bdf8}
+    .exercise-stat.c-green .k{color:#34d399}
+
+    .exercise-card{background:#111c2e;border:1px solid #24344d;border-radius:.9rem;padding:.7rem .8rem;display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden}
+    .exercise-card-title{font-size:.75rem;color:#64748b;margin-bottom:.4rem;flex:0 0 auto}
+    .exercise-list{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:.5rem}
+    .exercise-item{display:flex;align-items:stretch;gap:.6rem;background:#0d1626;border:1px solid #1f2c42;border-radius:.55rem;padding:.5rem .6rem;flex:0 0 auto}
+    .exercise-icon{width:54px;height:54px;flex:none;border-radius:.45rem;display:flex;align-items:center;justify-content:center;background:#16213a;border:1px dashed #24344d;color:#34d399;font-size:.78rem;font-weight:700;line-height:1.1;text-align:center;overflow:hidden}
+    .exercise-body{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:.15rem;justify-content:center}
+    .exercise-row1{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap}
+    .exercise-src{font-size:.72rem;font-weight:700;padding:.1rem .45rem;border-radius:.35rem;background:#134e4a;color:#5eead4}
+    .exercise-time{font-size:.72rem;color:#94a3b8;font-variant-numeric:tabular-nums}
+    .exercise-name{font-size:.92rem;color:#e2e8f0;line-height:1.35;word-break:break-all}
+    .exercise-meta{font-size:.72rem;color:#64748b;line-height:1.3}
+    .exercise-remark{font-size:.72rem;color:#64748b;line-height:1.3;word-break:break-all}
+    .exercise-energy{flex:none;display:flex;flex-direction:column;align-items:flex-end;justify-content:center}
+    .exercise-energy .e{font-size:1rem;font-weight:700;color:#34d399;font-variant-numeric:tabular-nums}
+    .exercise-energy .u{font-size:.62rem;color:#64748b}
+    .exercise-empty{color:#64748b;font-size:.9rem;padding:1.2rem 0;text-align:center}
+    .exercise-list::-webkit-scrollbar{width:6px}
+    .exercise-list::-webkit-scrollbar-thumb{background:#24344d;border-radius:3px}
+    .exercise-list::-webkit-scrollbar-track{background:transparent}
+
+    /* ---- WebRTC 连接状态遮罩（连通STUN / 握手 / 视频 阶段提示）。
+           仅用 CSS transform/opacity 动画，GPU 合成不占 CPU；隐藏时 visibility:hidden，
+           不触发重绘，长时间驻留大屏也几乎零开销。 ---- */
+    .conn-overlay{
+      position:absolute; inset:0; z-index:5; border-radius:inherit;
+      display:flex; align-items:center; justify-content:center;
+      background:rgba(8,12,22,.72); backdrop-filter:blur(3px); -webkit-backdrop-filter:blur(3px);
+      opacity:0; visibility:hidden; transition:opacity .35s ease, visibility .35s ease;
+    }
+    .conn-overlay.show{opacity:1; visibility:visible}
+    /* 显式锁定：连接弹窗的定位上下文必须是视频区域(videoBox)，杜绝被任何祖先或重置样式改到视口 */
+    #videoBox{position:relative}
+    .conn-card{
+      /* 贴着视频区域：宽 96%、高 96%（上下各留 2%），内部 flex 列布局，日志区吃掉全部剩余高度 */
+      width:min(620px,96%); height:96%; box-sizing:border-box;
+      display:flex; flex-direction:column; overflow:auto;
+      padding:clamp(10px,1.4vh,18px) clamp(18px,3vw,32px);
+      text-align:center; color:#e2e8f0;
+      background:linear-gradient(160deg,#0f1b2e,#0b1422);
+      border:1px solid #1f3350; border-radius:16px; box-shadow:0 18px 50px rgba(0,0,0,.55);
+    }
+    .conn-card > *:not(.conn-log){flex:0 0 auto}  /* 除日志外保持自然高度，不参与压缩 */
+    /* 双层反向旋转环：纯 CSS，无 JS 动画循环 */
+    .conn-spinner{width:54px; height:54px; margin:0 auto 16px; position:relative}
+    .conn-spinner::before,.conn-spinner::after{content:""; position:absolute; border-radius:50%; inset:0}
+    .conn-spinner::before{border:3px solid rgba(56,189,248,.18); border-top-color:#38bdf8; animation:connSpin .9s linear infinite}
+    .conn-spinner::after{inset:10px; border:3px solid rgba(52,211,153,.18); border-bottom-color:#34d399; animation:connSpin 1.3s linear infinite reverse}
+    @keyframes connSpin{to{transform:rotate(360deg)}}
+    .conn-title{font-size:1.05rem; font-weight:700; letter-spacing:.02em}
+    .conn-sub{margin-top:6px; font-size:.82rem; color:#94a3b8}
+    .conn-steps{display:flex; justify-content:center; gap:10px; margin-top:14px}
+    .conn-step-dot{
+      font-size:.72rem; color:#475569; padding:.22rem .6rem; border-radius:9999px;
+      background:#16213a; border:1px solid transparent; transition:all .3s ease;
+    }
+    .conn-step-dot.on{
+      color:#0b1422; background:#38bdf8; border-color:#38bdf8;
+      box-shadow:0 0 12px rgba(56,189,248,.5);
+    }
+    .conn-log{
+      flex:1 1 auto; min-height:80px;   /* 吃掉卡片剩余全部高度，日志多行也不再挤 */
+      margin-top:12px; overflow:auto; text-align:left;
+      font:12px/1.7 ui-monospace,SFMono-Regular,Menlo,monospace; color:#7dd3fc;
+      background:#0a1322; border:1px solid #1b2b44; border-radius:10px; padding:8px 12px;
+    }
+    .conn-log-line{white-space:normal; overflow-wrap:anywhere; padding:1px 0}
+    .conn-log-t{color:#64748b; font-size:10px; margin-right:7px; white-space:nowrap}
+    /* 阶段大流程高亮行：醒目底色 + 左侧色条，一眼看出程序实际走到哪一步 */
+    .conn-log-line.conn-log-stage{
+      margin:4px 0; padding:4px 8px; border-left:3px solid #38bdf8; border-radius:5px;
+      background:linear-gradient(90deg,rgba(56,189,248,.20),rgba(56,189,248,0));
+      color:#bae6fd; font-weight:700; font-size:12.5px; letter-spacing:.03em;
+    }
+    .conn-log-line.conn-log-stage .conn-log-t{color:#38bdf8}
+    .conn-log-line.conn-log-stage.conn-log-stage-done{
+      border-left-color:#34d399;
+      background:linear-gradient(90deg,rgba(52,211,153,.20),rgba(52,211,153,0));
+      color:#a7f3d0;
+    }
+    .conn-log-line.conn-log-stage.conn-log-stage-done .conn-log-t{color:#34d399}
+    .conn-log-line.conn-log-dim{color:#64748b; font-size:11px}
+    /* 检查点：每个阶段的真实通过证据；失败行：就地报错，不再假进度/倒退 */
+    .conn-log-line.conn-log-check{
+      margin:2px 0; padding:3px 8px; border-left:3px solid #34d399; border-radius:5px;
+      background:linear-gradient(90deg,rgba(52,211,153,.14),rgba(52,211,153,0));
+      color:#a7f3d0; font-weight:600;
+    }
+    .conn-log-line.conn-log-check .conn-log-t{color:#34d399}
+    .conn-log-line.conn-log-fail{
+      margin:3px 0; padding:4px 8px; border-left:3px solid #f87171; border-radius:5px;
+      background:linear-gradient(90deg,rgba(248,113,113,.20),rgba(248,113,113,0));
+      color:#fecaca; font-weight:700;
+    }
+    .conn-log-line.conn-log-fail .conn-log-t{color:#f87171}
+    .conn-overlay.is-error .conn-spinner::before{border-top-color:#f87171}
+    .conn-overlay.is-error .conn-spinner::after{border-bottom-color:#fbbf24; animation:none}
+    .conn-overlay.is-error .conn-title{color:#fca5a5}
+    .conn-overlay.is-error .conn-step-dot.on{background:#f87171; border-color:#f87171; box-shadow:0 0 12px rgba(248,113,113,.5)}
+    /* 实时 STUN 监控条：仅显示在遮罩弹出框内（conn-card 中），不占用视频左上角 */
+    .stun-monitor{display:flex; flex-wrap:wrap; gap:5px; justify-content:center; margin-top:12px; pointer-events:none}
+    .stun-label{width:100%; text-align:center; font-size:.7rem; color:#94a3b8; margin-bottom:2px}
+    .stun-chip{font:10px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; padding:2px 6px; border-radius:6px; white-space:nowrap;
+      background:rgba(10,19,34,.7); border:1px solid #1b2b44; color:#94a3b8}
+    .stun-chip.stun-ok{color:#34d399; border-color:#14532d}
+    .stun-chip.stun-bad{color:#fca5a5; border-color:#7f1d1d}
+    /* 连接诊断弹窗：点击右上角状态角标打开，屏幕正中显示（手机无 hover） */
+    #status{cursor:pointer; user-select:none}
+    #status::after{content:' ?'; opacity:.55; font-size:11px}
+    .ws-backdrop{position:fixed; inset:0; z-index:100; display:none;
+      align-items:center; justify-content:center; padding:16px; background:rgba(2,6,23,.72)}
+    .ws-backdrop.show{display:flex}
+    .ws-diag{position:relative; width:min(460px, 94vw); max-height:86vh; overflow:auto;
+      padding:14px; text-align:left; background:#0f172a; border:1px solid #334155; border-radius:14px;
+      box-shadow:0 16px 40px rgba(0,0,0,.55); color:#e2e8f0;
+      font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace}
+    .ws-diag h4{margin:0 0 8px; font-size:14px; font-weight:600; color:#f1f5f9; display:flex; justify-content:space-between; align-items:center}
+    .ws-close{cursor:pointer; color:#94a3b8; padding:4px 12px; margin:-4px -8px -4px 0; font-size:20px; line-height:1}
+    .ws-reason{background:#1e1b4b; border:1px solid #3730a3; color:#c7d2fe; padding:8px 10px; border-radius:8px; white-space:normal}
+    .ws-sec{margin-top:10px; padding-top:8px; border-top:1px solid #1e293b}
+    .ws-sec-t{color:#7dd3fc; font-size:11px; margin-bottom:4px}
+    .ws-kv{display:grid; grid-template-columns:auto 1fr; gap:2px 10px; word-break:break-all}
+    .ws-kv span:nth-child(odd){color:#64748b; white-space:nowrap}
+    .ws-log{list-style:none; margin:0; padding:6px 8px; max-height:30vh; overflow:auto;
+      background:#0a1322; border:1px solid #1b2b44; border-radius:8px}
+    .ws-log li{white-space:pre-wrap; word-break:break-all; border-bottom:1px solid rgba(30,41,59,.6); padding:3px 0}
+    .ws-log li:last-child{border-bottom:0}
+    .ws-t{color:#475569} .ws-ok{color:#34d399} .ws-warn{color:#fbbf24} .ws-err{color:#f87171}
+    /* 数据帧心跳：每收到一帧就更新时间戳并闪一下，肉眼可见「有没有帧」 */
+    .ws-frame-now{display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:8px;
+      background:linear-gradient(90deg,rgba(56,189,248,.14),rgba(56,189,248,0)); border:1px solid #1e3a5f}
+    .ws-pulse{width:13px; height:13px; border-radius:50%; background:#475569; flex:0 0 auto}
+    .ws-pulse.beat{background:#34d399; animation:wsBeat .6s ease-out}
+    .ws-pulse.stale{background:#f87171}
+    @keyframes wsBeat{0%{box-shadow:0 0 0 0 rgba(52,211,153,.75)}100%{box-shadow:0 0 0 11px rgba(52,211,153,0)}}
+    .ws-frame-time{font-size:14px; font-weight:700; color:#7dd3fc; letter-spacing:.02em}
+    .ws-frame-meta{font-size:11px; color:#94a3b8; margin-top:2px}
+    .ws-frame-list{margin-top:7px; max-height:130px; overflow:auto; padding:4px 8px;
+      background:#0a1322; border:1px solid #1b2b44; border-radius:8px}
+    .ws-frame-row{display:flex; justify-content:space-between; gap:10px; padding:1px 0;
+      border-bottom:1px solid rgba(30,41,59,.6); font-size:11px}
+    .ws-frame-row:last-child{border-bottom:0}
+    .ws-frame-row .fg{color:#64748b; white-space:nowrap}
+    .ws-frame-row .fg.slow{color:#fbbf24; font-weight:700}
+    .ws-frame-row .fg.very-slow{color:#f87171; font-weight:700}
+    .ws-actions{display:flex; gap:8px; margin-top:12px}
+    .ws-actions button{flex:1; min-height:42px; cursor:pointer; background:#1e293b; color:#e2e8f0;
+      border:1px solid #334155; border-radius:8px; padding:10px 8px; font:13px ui-monospace,Menlo,monospace}
+    .ws-actions button:active{background:#334155}
+    /* 日志来源标识：明确这是「当前客户端本机生成」，不是从服务器读取 */
+    .ws-origin{margin:0 0 8px; padding:7px 9px; border-radius:8px; background:rgba(56,189,248,.09);
+      border:1px solid #1e3a5f}
+    .ws-origin-main{font-weight:700; color:#bae6fd; font-size:11px; white-space:normal}
+    .ws-origin-sub{color:#94a3b8; font-size:10px; margin-top:2px; white-space:normal}
+  </style>
+  <!-- 全局错误捕获 / 截图 / 性能采样 / 重活调度 / 人员 / WebSocket / 视频轮播
+       等逻辑已按职责外置为独立 .js 文件（见文件末尾注入的 <script defer>）。
+       外置可规避小米/红米浏览器「云加速」代理改写内联脚本导致白屏的问题。 -->
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen">
+  <!-- 连接诊断弹窗：点击右上角状态角标打开，全屏遮罩 + 屏幕正中卡片（手机无 hover） -->
+  <div class="ws-backdrop" id="ws-backdrop">
+    <div class="ws-diag" id="ws-diag" role="dialog" aria-modal="true">
+      <h4><span>连接诊断 · 实时数据通道</span><span class="ws-close" id="ws-diag-close" title="关闭">&times;</span></h4>
+      <div class="ws-origin" id="ws-origin"></div>
+      <div class="ws-reason" id="ws-reason">正在采集连接信息…</div>
+      <div class="ws-sec">
+        <div class="ws-sec-t">数据帧心跳 · 每收到一帧立即更新</div>
+        <div class="ws-frame-now">
+          <span class="ws-pulse" id="ws-pulse"></span>
+          <div>
+            <div class="ws-frame-time" id="ws-frame-last">— 尚未收到任何数据帧 —</div>
+            <div class="ws-frame-meta" id="ws-frame-meta">累计 0 帧 · 等待中</div>
+          </div>
+        </div>
+        <div class="ws-frame-list" id="ws-frame-list"></div>
+      </div>
+      <div class="ws-sec">
+        <div class="ws-sec-t">当前状态</div>
+        <div class="ws-kv" id="ws-kv"></div>
+      </div>
+      <div class="ws-sec">
+        <div class="ws-sec-t">运行环境</div>
+        <div class="ws-kv" id="ws-env"></div>
+      </div>
+      <div class="ws-sec">
+        <div class="ws-sec-t"><span id="ws-log-title">事件日志（最近 100 条 · 本机生成）</span></div>
+        <ul class="ws-log" id="ws-log"></ul>
+      </div>
+      <div class="ws-actions">
+        <button id="ws-copy">复制日志</button>
+        <button id="ws-reconnect">手动重连</button>
+      </div>
+    </div>
+  </div>
+  <div class="page max-w-7xl mx-auto p-4 lg:p-6">
+    <header class="mb-4 flex items-center justify-between">
+      <h1 class="text-xl lg:text-2xl font-bold">AI 运动监测 v2 <span class="text-sm font-normal text-slate-400">多人 · YOLO 版</span></h1>
+      <div class="flex items-center gap-3">
+        <a href="/dashboard" class="text-sm px-3 py-1 rounded-lg bg-slate-700 hover:bg-slate-600">统计看板</a>
+        <button id="btn-pending" class="text-sm px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500">
+          待认领 <span id="pending-badge" class="font-bold">0</span>
+        </button>
+        <div id="status" class="text-sm px-3 py-1 rounded-full bg-slate-700" title="点击查看连接诊断">连接中…</div>
+      </div>
+    </header>
+
+    <div class="main-grid grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <!-- 左（横屏）/ 上（竖屏）：实时视频（后端已叠加每人骨骼/框/ID） -->
+      <div class="video-col lg:col-span-2">
+        <div id="videoBox" class="rounded-xl overflow-hidden border border-slate-700 bg-black relative" style="aspect-ratio:4/3">
+          <!-- WebRTC 连接状态遮罩（仅遮挡视频区域；广告轮播等其它模块是独立网络逻辑，互不影响） -->
+          <div id="conn-overlay" class="conn-overlay">
+            <div class="conn-card">
+              <div class="conn-spinner"></div>
+              <div class="conn-title" id="conn-title">正在连接视频…</div>
+              <div class="conn-sub" id="conn-sub">初始化</div>
+              <div class="conn-steps">
+                <span class="conn-step-dot">初始化</span>
+                <span class="conn-step-dot">连通 STUN</span>
+                <span class="conn-step-dot">握手</span>
+                <span class="conn-step-dot">视频</span>
+              </div>
+              <!-- 实时 STUN 监控条：仅在连通 STUN 阶段刷新，视频播放后停止轮询；显示在遮罩弹出框内，不占左上角 -->
+              <div id="stun-monitor" class="stun-monitor"></div>
+              <!-- 日志区放在卡片最后，flex:1 吃掉全部剩余高度，可显示更多历史行 -->
+              <div class="conn-log" id="conn-log"></div>
+            </div>
+          </div>
+        </div>
+        <div class="mt-2 text-xs text-slate-400">
+          &nbsp;
+        </div>
+
+        <!-- 房间概览条（取代旧的单一"实时卡路里"大数字） -->
+        <div class="mt-4 grid grid-cols-3 gap-3">
+          <div class="rounded-lg bg-slate-800 p-3 text-center">
+            <div class="text-2xl font-bold" id="ov-count">0</div>
+            <div class="text-xs text-slate-400">当前在线人数</div>
+          </div>
+          <div class="rounded-lg bg-slate-800 p-3 text-center">
+            <div class="text-2xl font-bold text-emerald-400" id="ov-cal">0.0</div>
+            <div class="text-xs text-slate-400">本场总消耗 (kcal)</div>
+          </div>
+          <div class="rounded-lg bg-slate-800 p-3 text-center">
+            <div class="text-2xl font-bold" id="ov-dur">00:00</div>
+            <div class="text-xs text-slate-400">会话时长</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 右（横屏）/ 下（竖屏）：轮播区（第 1 页为在场人员，其余为后台配置的幻灯片） -->
+      <div class="info-col">
+        <div id="slides">
+          <!-- Slide 1：在场人员（实时）—— #cards 保持原样，WebSocket 持续更新其 innerHTML -->
+          <section class="slide active" data-slide="persons">
+            <h2 class="text-sm font-semibold text-slate-400 mb-2">在场人员</h2>
+            <div id="cards" class="space-y-3">
+              <div class="text-sm text-slate-500">暂无人员，检测到运动者后自动显示…</div>
+            </div>
+          </section>
+          <!-- 其余幻灯片由 JS 按后台配置动态追加 -->
+          <div id="slides-extra"></div>
+        </div>
+        <div class="carousel-dots" id="carousel-dots"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 注册为会员弹窗 -->
+  <div id="reg-modal" class="modal fixed inset-0 z-50 items-center justify-center bg-black/60">
+    <div class="bg-slate-800 rounded-xl p-5 w-80 max-w-[90vw] border border-slate-600">
+      <h3 class="font-semibold mb-1">注册为会员</h3>
+      <p id="reg-sub" class="text-xs text-slate-400 mb-3">填写信息后，该陌生人本次及历史运动数据将归入此会员名下。</p>
+      <label class="block text-xs text-slate-400 mt-2">姓名</label>
+      <input id="reg-name" class="w-full mt-1 px-2 py-1.5 rounded bg-slate-700 text-sm outline-none" placeholder="如：张三" />
+      <label class="block text-xs text-slate-400 mt-2">体重 (kg)</label>
+      <input id="reg-weight" type="number" value="70" class="w-full mt-1 px-2 py-1.5 rounded bg-slate-700 text-sm outline-none" />
+      <label class="block text-xs text-slate-400 mt-2">身高 (cm)</label>
+      <input id="reg-height" type="number" value="170" class="w-full mt-1 px-2 py-1.5 rounded bg-slate-700 text-sm outline-none" />
+      <div class="flex justify-end gap-2 mt-4">
+        <button id="reg-cancel" class="text-sm px-3 py-1.5 rounded bg-slate-600 hover:bg-slate-500">取消</button>
+        <button id="reg-submit" class="text-sm px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500">注册归户</button>
+      </div>
+      <div id="reg-msg" class="text-xs mt-2 h-4 text-amber-400"></div>
+    </div>
+  </div>
+
+  <!-- 待认领数据池弹窗 -->
+  <div id="pending-modal" class="modal fixed inset-0 z-50 items-center justify-center bg-black/60">
+    <div class="bg-slate-800 rounded-xl p-5 w-[520px] max-w-[92vw] max-h-[80vh] overflow-auto border border-slate-600">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="font-semibold">待认领数据池</h3>
+        <button id="pending-close" class="text-sm px-2 py-1 rounded bg-slate-600 hover:bg-slate-500">关闭</button>
+      </div>
+      <div id="pending-list" class="space-y-3"></div>
+      <!-- 分页控件：打开弹窗后才按页取数，默认每页 20 条 -->
+      <div id="pending-pager" class="flex items-center justify-between gap-2 p-2 mt-3 text-sm text-slate-300">
+        <button id="pending-prev" class="px-3 py-1 rounded bg-slate-700 hover:bg-slate-600 disabled:opacity-40 disabled:cursor-not-allowed">上一页</button>
+        <span id="pending-page-info">第 1 / 1 页</span>
+        <button id="pending-next" class="px-3 py-1 rounded bg-slate-700 hover:bg-slate-600 disabled:opacity-40 disabled:cursor-not-allowed">下一页</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 部署版本号占位符：由服务端 / 路由注入真实值（main.py 的 re.sub 仅作用于 HTML 响应）。
+       必须保持内联，不可外置，否则 "__BUILD__" 字面量无法被替换，会导致整页无限刷新。
+       该 BUILD 同时作为所有外置 .js 的缓存随机数（见下方 ?v=[[BUILD]]）。 -->
+  <script>window.__BUILD = "__BUILD__";</script>
+
+  <!-- 【启动自愈看门狗】必须内联、零外部依赖、最先执行。
+       ★★★ 核心铁律：绝不 location.reload() ★★★
+       刷新页面会向服务器重新请求 HTML。服务器关机/重启期间刷新只能拿到空页面/错误页，
+       页面里的 JS 全部丢失，服务器恢复后没有任何脚本能再自愈 → 永久卡在「初始化」。
+       所以自愈只能「在当前页面内从头重走流程」：重新拉配置 → 从链首重建播放链，
+       页面 DOM / JS / 定时器全部保留，服务一恢复就能重新连上。
+
+       本看门狗随 HTML 到达、零依赖：
+         · 只探测 /api/version；服务没起就安静等待，不做任何动作；
+         · 服务恢复(ok) + 外置引导 JS 就位 + 画面卡在初始化/重连遮罩超 60s
+           → 调用 window.__RESTART_FLOW__() 页面内重走启动流程（不刷新）；
+         · 场景A（外置 JS 全缺失，页面是空壳）无法在页面内重走 → 只能靠
+           chain 自身重试 / 用户重开页面；看门狗绝不刷新以免拿到空页。
+       退避上限 MAX_RESTART，防半死服务无限重建。 -->
+  <script>
+  (function bootWatchdog() {
+    if (location.protocol.indexOf('http') !== 0) return;   // 仅 http(s)，file:// 跳过
+    var CHECK = 10000;          // 服务探测周期 10s
+    var HEAL_WAIT = 60000;      // 服务健康但画面未连上的宽限期 60s（给 chain/WS 自愈时间）
+    var MAX_RESTART = 12;       // 单页最多页面内重走次数（退避封顶）
+    var restarts = 0;
+    var pendingRestart = false; // 重走有 2s 冷却，避免多个 tick 叠加重建
+    var healthySince = 0;       // 服务连续健康的起算时刻；服务一断就清零
+    try { restarts = parseInt(sessionStorage.getItem('__bootwd_restarts') || '0', 10) || 0; } catch (e) {}
+
+    function alive(cb) {
+      try {
+        fetch('/api/version', { cache: 'no-store' })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (d) { cb(!!(d && d.ok)); })
+          .catch(function () { cb(false); });
+      } catch (e) { cb(false); }
+    }
+    function externalsOK() {
+      var injected = window.__BUILD && window.__BUILD !== '__BUILD__';
+      var hasBoot = !!(window.__VS__ && window.__LIVE__);
+      return !!(injected && hasBoot);
+    }
+    function pictureOn() {
+      try {
+        var ov = document.getElementById('conn-overlay');
+        if (ov && ov.classList.contains('show')) return false;
+        var box = document.getElementById('videoBox');
+        if (!box) return false;
+        return !!(box.querySelector('video') || box.querySelector('img'));
+      } catch (e) { return false; }
+    }
+
+    // 页面内从头重走启动流程：重新拉配置 + 强制从链首重建播放链，绝不销毁页面。
+    // VS.poll(true) 内部会 fetch /api/video/stream-info → applyConfig → startChain(true)。
+    // 若外置模块不在（空壳页），没有可重走的流程 → 返回 false，安静等待，绝不刷新。
+    window.__RESTART_FLOW__ = function (reason) {
+      if (pendingRestart || restarts >= MAX_RESTART) return false;
+      try {
+        var VS = window.__VS__;
+        if (VS && typeof VS.poll === 'function') {
+          restarts++;
+          pendingRestart = true;
+          try { sessionStorage.setItem('__bootwd_restarts', String(restarts)); } catch (e) {}
+          try { console.warn('[boot-wd] ' + reason + ' · in-page restart #' + restarts); } catch (e) {}
+          VS.poll(true);
+          setTimeout(function () { pendingRestart = false; }, 2000);
+          return true;
+        }
+        var L = window.__LIVE__;
+        if (L && typeof L.startChain === 'function') {
+          restarts++;
+          pendingRestart = true;
+          try { sessionStorage.setItem('__bootwd_restarts', String(restarts)); } catch (e) {}
+          try { console.warn('[boot-wd] ' + reason + ' · in-page restart #' + restarts); } catch (e) {}
+          L.startChain(true);
+          setTimeout(function () { pendingRestart = false; }, 2000);
+          return true;
+        }
+      } catch (e) {}
+      return false;   // 空壳页：无流程可重走，绝不刷新
+    };
+
+    function tick() {
+      alive(function (up) {
+        var now = Date.now();
+        if (!up) { healthySince = 0; return; }   // 服务没起：清零健康计时，安静等待
+        if (!healthySince) healthySince = now;
+
+        // 外置 JS 未就位（页面在服务宕机时打开的空壳）：无法页面内重走，绝不刷新。
+        if (!externalsOK()) return;
+
+        // 服务连续健康已超过宽限期，但画面仍卡在初始化/重连遮罩 → 页面内从头重走流程。
+        // 覆盖「页面一直开着、服务中途整机重启、chain/WS 自愈失败导致永久卡初始化」。
+        if ((now - healthySince) >= HEAL_WAIT && !pictureOn()) {
+          window.__RESTART_FLOW__('service healthy ' + Math.round((now - healthySince) / 1000) + 's but picture stuck');
+          return;
+        }
+        // 画面已连上 → 看门狗不再干预
+      });
+    }
+    setTimeout(tick, 4000);
+    setInterval(tick, CHECK);
+  })();
+  </script>
+
+  <!-- 业务脚本按职责外置（classic defer：保持跨文件共享全局作用域，等价于原单脚本）。
+       加载顺序即执行顺序（DOM 解析完成后按序执行）：
+       clog(全局错误捕获) → perf(性能) → shot(远程截图) → uiwork(重活调度) →
+       people(人员/注册/待认领) → ws(实时数据+连接诊断) →
+       video(视频状态机) → webrtc(③保留不启动) → live(①FLV主/②HLS兜底) → video-boot(启动) → glucose(血糖页) → diet(饮食页) →
+       exercise(运动页) → carousel(轮播核心+启动引导)。
+       原单文件 carousel.js(79.5K) 过大，被小米云加速代理改写/压缩弄丢定义而崩溃，
+       故按功能拆成以上多个小文件，单个体积均 ≤~34K（其余 ≤20K），降低被代理改写的风险。
+       ?v=[[BUILD]] 为缓存随机数：每次部署 bump BUILD 后 URL 变化，浏览器/代理强制重新拉取，
+       杜绝「js 改了但设备还在跑旧缓存」的问题。[[BUILD]] 由 main.py 在 / 响应里替换为真实 build 号。 -->
+  <script defer src="/static/clog.js?v=[[BUILD]]"></script>
+  <script defer src="/static/perf.js?v=[[BUILD]]"></script>
+  <script defer src="/static/shot.js?v=[[BUILD]]"></script>
+  <script defer src="/static/uiwork.js?v=[[BUILD]]"></script>
+  <script defer src="/static/people.js?v=[[BUILD]]"></script>
+  <script defer src="/static/ws-log.js?v=[[BUILD]]"></script>
+  <script defer src="/static/ws-diag.js?v=[[BUILD]]"></script>
+  <script defer src="/static/ws-connect.js?v=[[BUILD]]"></script>
+  <script defer src="/static/video-core.js?v=[[BUILD]]"></script>
+  <script defer src="/static/video-stun.js?v=[[BUILD]]"></script>
+  <script defer src="/static/video-conn.js?v=[[BUILD]]"></script>
+  <script defer src="/static/video-el.js?v=[[BUILD]]"></script>
+  <script defer src="/static/webrtc.js?v=[[BUILD]]"></script>
+  <script defer src="/static/live-core.js?v=[[BUILD]]"></script>
+  <script defer src="/static/live-chain.js?v=[[BUILD]]"></script>
+  <script defer src="/static/live-flv-wc-demux.js?v=[[BUILD]]"></script>
+  <script defer src="/static/live-flv-wc-render.js?v=[[BUILD]]"></script>
+  <script defer src="/static/live-flv-policy.js?v=[[BUILD]]"></script>
+  <script defer src="/static/live-flv-mse.js?v=[[BUILD]]"></script>
+  <script defer src="/static/live-flv-autoplay.js?v=[[BUILD]]"></script>
+  <script defer src="/static/live-flv.js?v=[[BUILD]]"></script>
+  <script defer src="/static/live-hls-wc-demux.js?v=[[BUILD]]"></script>
+  <script defer src="/static/live-hls-wc-render.js?v=[[BUILD]]"></script>
+  <script defer src="/static/live-hls-policy.js?v=[[BUILD]]"></script>
+  <script defer src="/static/live-hls.js?v=[[BUILD]]"></script>
+  <script defer src="/static/live-boot.js?v=[[BUILD]]"></script>
+  <script defer src="/static/video-boot.js?v=[[BUILD]]"></script>
+  <script defer src="/static/glucose-core.js?v=[[BUILD]]"></script>
+  <script defer src="/static/glucose-chart.js?v=[[BUILD]]"></script>
+  <script defer src="/static/glucose-render.js?v=[[BUILD]]"></script>
+  <script defer src="/static/glucose-page.js?v=[[BUILD]]"></script>
+  <script defer src="/static/glucose-data.js?v=[[BUILD]]"></script>
+  <script defer src="/static/img-canvas.js?v=[[BUILD]]"></script>
+  <script defer src="/static/diet.js?v=[[BUILD]]"></script>
+  <script defer src="/static/exercise.js?v=[[BUILD]]"></script>
+  <script defer src="/static/carousel.js?v=[[BUILD]]"></script>
+
+</body>
+</html>

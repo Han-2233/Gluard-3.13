@@ -1,0 +1,42 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+opencv-python>=4.9.0    # 需带 RTSP/FFmpeg（不要用 headless，除非确认能拉流）
+numpy>=1.26.0
+sqlalchemy>=2.0.30
+pydantic>=2.7.0
+pydantic-settings>=2.3.0
+aiofiles>=23.2.1
+python-multipart>=0.0.9
+websockets>=12.0
+
+# --- 人体+姿态 & 人脸识别：同一套 onnxruntime-gpu + CUDA/cuDNN ---
+# YOLO-pose 走 ONNX（onnxruntime-gpu 推理，运行时不依赖 PyTorch）；
+# InsightFace buffalo_l 亦走 onnxruntime-gpu。
+# 运行环境：conda 环境 Python 3.10（3.13 无 insightface / 部分 onnxruntime 轮子）。
+#
+# IMPORTANT: insightface 会带入 CPU 版 onnxruntime，与 onnxruntime-gpu 冲突
+# （两者都提供同名 onnxruntime 模块）。装完 requirements 后，start.sh 会执行：
+#     pip uninstall -y onnxruntime onnxruntime-gpu
+#     pip install --no-deps onnxruntime-gpu==1.23.2
+# 以保证只剩 GPU 版，get_available_providers() 含 CUDAExecutionProvider。
+insightface>=0.7.3
+onnxruntime-gpu==1.23.2
+# onnxruntime-gpu 需要 cuDNN 9 / cuBLAS 12；多数系统未预装 libcudnn.so.9，
+# 用 pip 自带的 NVIDIA wheel 提供，start.sh 会把它加入 LD_LIBRARY_PATH。
+# CUDA EP 除 cuDNN/cuBLAS 外还依赖 cuFFT/cuRAND/CUDA-runtime，缺任一都会
+# 静默回退 CPU（表现为高 CPU、GPU 0%），故一并安装。
+nvidia-cudnn-cu12
+nvidia-cublas-cu12
+nvidia-cufft-cu12
+nvidia-curand-cu12
+nvidia-cuda-runtime-cu12
+
+# --- 可选：仅在“导出机”上一次性把 YOLO-pose 权重导出为 ONNX 时安装 ---
+# 运行机只需 onnxruntime-gpu，不需要 ultralytics/torch。
+# ultralytics>=8.2.0
+
+# --- 可选：GPU 解码后端（config.CAPTURE_DECODE_BACKEND="gpu" 时需要）---
+# 2026-11-11 服务器实测安装版本：PyNvVideoCodec 2.2.4 / av 17.1.0（face 环境 Python 3.10）
+# 仅 core/gpu_decoder.py 使用；CPU 后端（默认）不需要这两个包。
+# PyNvVideoCodec>=2.2.4
+# av>=17.1.0
